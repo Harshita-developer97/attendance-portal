@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Attendance Portal</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; margin: 0; padding: 0; }
+    body { background: #1E2A38; color: #FFFFFF; min-height: 100vh; display: flex; justify-content: center; align-items: center; padding: 16px; }
+    .card { background: #252525; border: 1px solid #383838; border-radius: 12px; width: 100%; max-width: 450px; padding: 24px; box-shadow: 0 12px 32px rgba(0,0,0,0.45); }
+    .header { text-align: center; margin-bottom: 18px; border-bottom: 1px solid #383838; padding-bottom: 14px; }
+    .clock { font-size: 26px; font-weight: 700; color: #FF7A00; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .date { font-size: 12px; color: #A0AAB5; margin-top: 2px; }
+    input { width: 100%; padding: 11px 12px; margin-bottom: 10px; border-radius: 8px; border: 1px solid #444; background: #1A1A1A; color: #FFF; font-size: 14px; outline: none; }
+    input:focus { border-color: #FF7A00; }
+    .btn { width: 100%; padding: 11px 14px; border: none; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer; }
+    .btn-primary { background: #FF7A00; color: #FFF; }
+    .btn-bio { background: #1E2A38; border: 1px solid #D4AF37; color: #D4AF37; margin-top: 8px; }
+    .btn-danger { background: #C94A4A; color: #FFF; margin-top: 8px; }
+    .btn-secondary { background: #334155; color: #FFF; font-size: 12px; padding: 7px 12px; width: auto; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status-box { background: #1E2A38; border-left: 4px solid #D4AF37; padding: 12px; border-radius: 6px; margin: 12px 0; font-size: 13px; }
+    .status-row { display: flex; justify-content: space-between; margin-bottom: 5px; }
+    .cam-box { background: #121212; border: 1px solid #444; border-radius: 8px; overflow: hidden; margin: 10px 0 8px; }
+    video, canvas { width: 100%; max-height: 220px; object-fit: cover; display: block; transform: scaleX(-1); }
+    .badge { font-size: 12px; color: #D4AF37; text-align: center; margin-bottom: 8px; }
+    .msg { text-align: center; font-size: 12.5px; margin-top: 10px; color: #D4AF37; line-height: 1.45; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12px; }
+    th, td { padding: 7px 5px; border-bottom: 1px solid #383838; text-align: left; }
+    th { color: #D4AF37; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<div class="card">
+  <div class="header">
+    <h2>ATTENDANCE PORTAL</h2>
+    <div class="clock" id="liveClock">--:--:--</div>
+    <div class="date" id="liveDate">Loading...</div>
+  </div>
+
+  <div id="loginView">
+    <input type="text" id="empId" placeholder="Employee ID (e.g. EMP004) or Name">
+    <input type="password" id="empPin" placeholder="4-Digit PIN">
+    <button class="btn btn-primary" onclick="doPinLogin()">Sign In with PIN</button>
+    <button class="btn btn-bio" onclick="doFingerprintLogin()">Sign In with Fingerprint / Passkey</button>
+    <div class="msg" id="loginMsg"></div>
+  </div>
+
+  <div id="dashView" class="hidden">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <strong id="empName" style="font-size:15px;"></strong><br>
+        <small id="empMeta" style="color:#A0AAB5;"></small>
+      </div>
+      <button class="btn btn-secondary" onclick="logout()">Sign Out</button>
+    </div>
+
+    <div class="status-box">
+      <div class="status-row"><span>Check-In:</span> <strong id="inTime">-</strong></div>
+      <div class="status-row"><span>Check-Out:</span> <strong id="outTime">-</strong></div>
+      <div class="status-row"><span>Total Hours:</span> <strong id="totalHrs">-</strong></div>
+      <div class="status-row"><span>Status:</span> <strong id="attStatus" style="color:#FF7A00;">Not Marked</strong></div>
+    </div>
+
+    <div class="cam-box">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="canvas" class="hidden"></canvas>
+    </div>
+    <div class="badge" id="gpsStatus">Location: Acquiring GPS...</div>
+
+    <button class="btn btn-bio" style="margin-top:0; margin-bottom:10px;" onclick="linkFingerprint()">Link Fingerprint / Passkey</button>
+    <input type="text" id="notes" placeholder="Optional note (e.g. Office, Client Visit, WFH)">
+    <button class="btn btn-primary" id="btnIn" onclick="mark('CHECK_IN')">Check-In (Live Selfie &amp; GPS)</button>
+    <button class="btn btn-danger" id="btnOut" onclick="mark('CHECK_OUT')">Check-Out (Live Selfie &amp; GPS)</button>
+    <div class="msg" id="dashMsg"></div>
+
+    <table>
+      <thead><tr><th>Date</th><th>In</th><th>Out</th><th>Total</th><th>Status</th></tr></thead>
+      <tbody id="logsTable"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+  const API_URL = 'https://script.google.com/macros/s/AKfycbyJVGY8UPNgD3hew7QZtBQuN8Q_8ugBFHecdgRNc0YDtM51ZRjSor_7spdM7vy6e7eZRg/exec';
+
+  let currentEmp = null, authMethod = 'PIN', userLat = null, userLng = null, stream = null, cameraReady = false;
+
+  async function api(payload) {
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload)
+    });
+    return res.json();
+  }
+
+  function updateClock() {
+    const now = new Date();
+    document.getElementById('liveClock').innerText = now.toLocaleTimeString('en-IN', { hour12: true });
+    document.getElementById('liveDate').innerText = now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  setInterval(updateClock, 1000);
+  updateClock();
+
+  function toBase64Url(buf) {
+    const bytes = new Uint8Array(buf);
+    let str = '';
+    for (let i = 0; i < bytes.byteLength; i++) str += String.fromCharCode(bytes[i]);
+    return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function fromBase64Url(str) {
+    const pad = '='.repeat((4 - str.length % 4) % 4);
+    const raw = atob((str + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    const arr = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+    return arr.buffer;
+  }
+
+  async function doPinLogin() {
+    const empId = document.getElementById('empId').value;
+    const pin = document.getElementById('empPin').value;
+    document.getElementById('loginMsg').innerText = 'Verifying...';
+    const res = await api({ action: 'login', empId, pin });
+    if (!res.success) { document.getElementById('loginMsg').innerText = res.message; return; }
+    openDashboard(res, 'PIN');
+  }
+
+  async function linkFingerprint() {
+    if (!window.PublicKeyCredential) return;
+    try {
+      const cred = await navigator.credentials.create({
+        publicKey: {
+          challenge: crypto.getRandomValues(new Uint8Array(32)),
+          rp: { name: 'Attendance Portal' },
+          user: { id: new TextEncoder().encode(currentEmp.id), name: currentEmp.id, displayName: currentEmp.name },
+          pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }],
+          authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
+          timeout: 60000
+        }
+      });
+      const credId = toBase64Url(cred.rawId);
+      localStorage.setItem('zeal_bio_cred', credId);
+      const r = await api({ action: 'register_biometric', empId: currentEmp.id, credentialId: credId });
+      document.getElementById('dashMsg').innerText = r.message;
+    } catch (e) {
+      document.getElementById('dashMsg').innerText = 'Fingerprint error: ' + e.message;
+    }
+  }
+
+  async function doFingerprintLogin() {
+    const savedCred = localStorage.getItem('zeal_bio_cred');
+    if (!window.PublicKeyCredential || !savedCred) {
+      document.getElementById('loginMsg').innerText = 'Sign in with PIN first and link fingerprint.';
+      return;
+    }
+    try {
+      await navigator.credentials.get({
+        publicKey: {
+          challenge: crypto.getRandomValues(new Uint8Array(32)),
+          allowCredentials: [{ id: fromBase64Url(savedCred), type: 'public-key' }],
+          userVerification: 'required',
+          timeout: 60000
+        }
+      });
+      const res = await api({ action: 'login_biometric', credentialId: savedCred });
+      if (!res.success) { document.getElementById('loginMsg').innerText = res.message; return; }
+      openDashboard(res, 'FINGERPRINT');
+    } catch (e) {
+      document.getElementById('loginMsg').innerText = 'Fingerprint cancelled: ' + e.message;
+    }
+  }
+
+  async function openDashboard(res, method) {
+    currentEmp = res.emp;
+    authMethod = method;
+    document.getElementById('loginView').classList.add('hidden');
+    document.getElementById('dashView').classList.remove('hidden');
+    document.getElementById('empName').innerText = currentEmp.name;
+    document.getElementById('empMeta').innerText = `${currentEmp.id} | Shift: ${currentEmp.shiftStart} | ${method}`;
+    updateUI(res.status);
+    loadLogs();
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      const video = document.getElementById('video');
+      video.srcObject = stream;
+      await video.play();
+      cameraReady = true;
+    } catch (e) {
+      document.getElementById('dashMsg').innerText = 'Camera permission denied: ' + e.message;
+    }
+
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          userLat = pos.coords.latitude.toFixed(6);
+          userLng = pos.coords.longitude.toFixed(6);
+          document.getElementById('gpsStatus').innerText = `Location: Verified (${userLat}, ${userLng})`;
+        },
+        err => { document.getElementById('gpsStatus').innerText = 'Location: ' + err.message; },
+        { enableHighAccuracy: true, timeout: 15000 }
+      );
+    }
+  }
+
+  function captureSelfie() {
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    if (!cameraReady || !video.videoWidth) return '';
+    canvas.width = 400;
+    canvas.height = Math.round((video.videoHeight / video.videoWidth) * 400);
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.72);
+  }
+
+  function updateUI(st) {
+    document.getElementById('inTime').innerText = st.checkedIn ? st.checkInTime : '-';
+    document.getElementById('outTime').innerText = st.checkedOut ? st.checkOutTime : '-';
+    document.getElementById('totalHrs').innerText = st.totalHours || '-';
+    document.getElementById('attStatus').innerText = st.checkedIn ? st.status : 'Not Marked';
+    document.getElementById('btnIn').disabled = st.checkedIn;
+    document.getElementById('btnOut').disabled = !st.checkedIn || st.checkedOut;
+  }
+
+  async function mark(type) {
+    const selfieBase64 = captureSelfie();
+    if (!selfieBase64) { document.getElementById('dashMsg').innerText = 'Camera not ready.'; return; }
+    if (!userLat || !userLng) { document.getElementById('dashMsg').innerText = 'GPS not ready.'; return; }
+    const notes = document.getElementById('notes').value;
+    document.getElementById('dashMsg').innerText = 'Saving...';
+    const res = await api({ action: 'mark', empId: currentEmp.id, type, notes, lat: userLat, lng: userLng, selfieBase64, authMethod });
+    document.getElementById('dashMsg').innerText = res.message;
+    if (res.status) updateUI(res.status);
+    loadLogs();
+  }
+
+  async function loadLogs() {
+    const res = await api({ action: 'logs', empId: currentEmp.id });
+    if (!res.success) return;
+    document.getElementById('logsTable').innerHTML = (res.logs || []).map(l =>
+      `<tr><td>${l.date}</td><td>${l.inTime}</td><td>${l.outTime}</td><td>${l.total}</td><td>${l.status}</td></tr>`
+    ).join('');
+  }
+
+  function logout() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    cameraReady = false;
+    currentEmp = null;
+    document.getElementById('dashView').classList.add('hidden');
+    document.getElementById('loginView').classList.remove('hidden');
+    document.getElementById('empPin').value = '';
+  }
+</script>
+</body>
+</html>
