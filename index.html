@@ -24,7 +24,7 @@
     .cam-box { background: #121212; border: 1px solid #444; border-radius: 8px; overflow: hidden; margin: 10px 0 8px; }
     video, canvas { width: 100%; max-height: 220px; object-fit: cover; display: block; transform: scaleX(-1); }
     .badge { font-size: 12px; color: #D4AF37; text-align: center; margin-bottom: 8px; }
-    .msg { text-align: center; font-size: 12.5px; margin-top: 10px; color: #D4AF37; line-height: 1.45; }
+    .msg { text-align: center; font-size: 12.5px; margin-top: 10px; color: #D4AF37; line-height: 1.45; word-break: break-word; }
     table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12px; }
     th, td { padding: 7px 5px; border-bottom: 1px solid #383838; text-align: left; }
     th { color: #D4AF37; }
@@ -41,9 +41,9 @@
   </div>
 
   <div id="loginView">
-    <input type="text" id="empId" placeholder="Employee ID (e.g. EMP004) or Name">
+    <input type="text" id="empId" placeholder="Employee ID (e.g. EMP-ZI-001) or Name">
     <input type="password" id="empPin" placeholder="4-Digit PIN">
-    <button class="btn btn-primary" onclick="doPinLogin()">Sign In with PIN</button>
+    <button class="btn btn-primary" id="btnLogin" onclick="doPinLogin()">Sign In with PIN</button>
     <button class="btn btn-bio" onclick="doFingerprintLogin()">Sign In with Fingerprint / Passkey</button>
     <div class="msg" id="loginMsg"></div>
   </div>
@@ -91,10 +91,16 @@
   async function api(payload) {
     const res = await fetch(API_URL, {
       method: 'POST',
+      redirect: 'follow',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload)
     });
-    return res.json();
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      throw new Error(`API error (${res.status}): Check Apps Script deployment access is set to "Anyone".`);
+    }
   }
 
   function updateClock() {
@@ -121,16 +127,37 @@
   }
 
   async function doPinLogin() {
-    const empId = document.getElementById('empId').value;
-    const pin = document.getElementById('empPin').value;
-    document.getElementById('loginMsg').innerText = 'Verifying...';
-    const res = await api({ action: 'login', empId, pin });
-    if (!res.success) { document.getElementById('loginMsg').innerText = res.message; return; }
-    openDashboard(res, 'PIN');
+    const empId = document.getElementById('empId').value.trim();
+    const pin = document.getElementById('empPin').value.trim();
+    const msgEl = document.getElementById('loginMsg');
+    const btn = document.getElementById('btnLogin');
+
+    if (!empId || !pin) {
+      msgEl.innerText = 'Please enter Employee ID/Name and PIN.';
+      return;
+    }
+
+    btn.disabled = true;
+    msgEl.innerText = 'Verifying...';
+    try {
+      const res = await api({ action: 'login', empId, pin });
+      if (!res.success) {
+        msgEl.innerText = res.message || 'Invalid credentials.';
+        return;
+      }
+      openDashboard(res, 'PIN');
+    } catch (err) {
+      msgEl.innerText = err.message || 'Network/CORS error. Verify Apps Script deployment.';
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   async function linkFingerprint() {
-    if (!window.PublicKeyCredential) return;
+    if (!window.PublicKeyCredential) {
+      document.getElementById('dashMsg').innerText = 'Biometrics not supported on this device.';
+      return;
+    }
     try {
       const cred = await navigator.credentials.create({
         publicKey: {
@@ -153,8 +180,9 @@
 
   async function doFingerprintLogin() {
     const savedCred = localStorage.getItem('zeal_bio_cred');
+    const msgEl = document.getElementById('loginMsg');
     if (!window.PublicKeyCredential || !savedCred) {
-      document.getElementById('loginMsg').innerText = 'Sign in with PIN first and link fingerprint.';
+      msgEl.innerText = 'Sign in with PIN first and link fingerprint.';
       return;
     }
     try {
@@ -166,11 +194,15 @@
           timeout: 60000
         }
       });
+      msgEl.innerText = 'Verifying fingerprint...';
       const res = await api({ action: 'login_biometric', credentialId: savedCred });
-      if (!res.success) { document.getElementById('loginMsg').innerText = res.message; return; }
+      if (!res.success) {
+        msgEl.innerText = res.message;
+        return;
+      }
       openDashboard(res, 'FINGERPRINT');
     } catch (e) {
-      document.getElementById('loginMsg').innerText = 'Fingerprint cancelled: ' + e.message;
+      msgEl.innerText = 'Fingerprint cancelled: ' + e.message;
     }
   }
 
@@ -232,18 +264,24 @@
     if (!userLat || !userLng) { document.getElementById('dashMsg').innerText = 'GPS not ready.'; return; }
     const notes = document.getElementById('notes').value;
     document.getElementById('dashMsg').innerText = 'Saving...';
-    const res = await api({ action: 'mark', empId: currentEmp.id, type, notes, lat: userLat, lng: userLng, selfieBase64, authMethod });
-    document.getElementById('dashMsg').innerText = res.message;
-    if (res.status) updateUI(res.status);
-    loadLogs();
+    try {
+      const res = await api({ action: 'mark', empId: currentEmp.id, type, notes, lat: userLat, lng: userLng, selfieBase64, authMethod });
+      document.getElementById('dashMsg').innerText = res.message;
+      if (res.status) updateUI(res.status);
+      loadLogs();
+    } catch (err) {
+      document.getElementById('dashMsg').innerText = err.message;
+    }
   }
 
   async function loadLogs() {
-    const res = await api({ action: 'logs', empId: currentEmp.id });
-    if (!res.success) return;
-    document.getElementById('logsTable').innerHTML = (res.logs || []).map(l =>
-      `<tr><td>${l.date}</td><td>${l.inTime}</td><td>${l.outTime}</td><td>${l.total}</td><td>${l.status}</td></tr>`
-    ).join('');
+    try {
+      const res = await api({ action: 'logs', empId: currentEmp.id });
+      if (!res.success) return;
+      document.getElementById('logsTable').innerHTML = (res.logs || []).map(l =>
+        `<tr><td>${l.date}</td><td>${l.inTime}</td><td>${l.outTime}</td><td>${l.total}</td><td>${l.status}</td></tr>`
+      ).join('');
+    } catch (_) {}
   }
 
   function logout() {
@@ -253,6 +291,7 @@
     document.getElementById('dashView').classList.add('hidden');
     document.getElementById('loginView').classList.remove('hidden');
     document.getElementById('empPin').value = '';
+    document.getElementById('loginMsg').innerText = '';
   }
 </script>
 </body>
