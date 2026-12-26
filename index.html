@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1E2A38">
   <title>Attendance Portal</title>
   <style>
     * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; margin: 0; padding: 0; }
-    body { background: #1E2A38; color: #FFFFFF; min-height: 100vh; display: flex; justify-content: center; align-items: center; padding: 16px; }
-    .card { background: #252525; border: 1px solid #383838; border-radius: 12px; width: 100%; max-width: 450px; padding: 24px; box-shadow: 0 12px 32px rgba(0,0,0,0.45); }
-    .header { text-align: center; margin-bottom: 18px; border-bottom: 1px solid #383838; padding-bottom: 14px; }
-    .clock { font-size: 26px; font-weight: 700; color: #FF7A00; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    body { background: #1E2A38; color: #FFFFFF; min-height: 100vh; display: flex; justify-content: center; align-items: center; padding: 14px; }
+    .card { background: #252525; border: 1px solid #383838; border-radius: 14px; width: 100%; max-width: 460px; padding: 22px; box-shadow: 0 14px 34px rgba(0,0,0,0.45); }
+    .header { text-align: center; margin-bottom: 16px; border-bottom: 1px solid #383838; padding-bottom: 12px; }
+    .clock { font-size: 25px; font-weight: 700; color: #FF7A00; margin-top: 4px; font-variant-numeric: tabular-nums; }
     .date { font-size: 12px; color: #A0AAB5; margin-top: 2px; }
     input { width: 100%; padding: 11px 12px; margin-bottom: 10px; border-radius: 8px; border: 1px solid #444; background: #1A1A1A; color: #FFF; font-size: 14px; outline: none; }
     input:focus { border-color: #FF7A00; }
@@ -18,12 +19,15 @@
     .btn-bio { background: #1E2A38; border: 1px solid #D4AF37; color: #D4AF37; margin-top: 8px; }
     .btn-danger { background: #C94A4A; color: #FFF; margin-top: 8px; }
     .btn-secondary { background: #334155; color: #FFF; font-size: 12px; padding: 7px 12px; width: auto; }
+    .btn-queue { background: #2D3B4E; border: 1px solid #FF7A00; color: #FF7A00; margin-top: 8px; font-size: 12px; padding: 8px; }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .status-box { background: #1E2A38; border-left: 4px solid #D4AF37; padding: 12px; border-radius: 6px; margin: 12px 0; font-size: 13px; }
+    .status-box { background: #1E2A38; border-left: 4px solid #D4AF37; padding: 12px; border-radius: 8px; margin: 12px 0; font-size: 13px; }
     .status-row { display: flex; justify-content: space-between; margin-bottom: 5px; }
     .cam-box { background: #121212; border: 1px solid #444; border-radius: 8px; overflow: hidden; margin: 10px 0 8px; }
     video, canvas { width: 100%; max-height: 220px; object-fit: cover; display: block; transform: scaleX(-1); }
     .badge { font-size: 12px; color: #D4AF37; text-align: center; margin-bottom: 8px; }
+    .zone-ok { color: #4ADE80; }
+    .zone-warn { color: #FBBF24; }
     .msg { text-align: center; font-size: 12.5px; margin-top: 10px; color: #D4AF37; line-height: 1.45; word-break: break-word; }
     table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12px; }
     th, td { padding: 7px 5px; border-bottom: 1px solid #383838; text-align: left; }
@@ -41,8 +45,8 @@
   </div>
 
   <div id="loginView">
-    <input type="text" id="empId" placeholder="Employee ID (e.g. EMP-ZI-001) or Name">
-    <input type="password" id="empPin" placeholder="4-Digit PIN">
+    <input type="text" id="empId" placeholder="Employee ID (e.g. EMP-ZI-001) or Name" autocapitalize="characters" autocomplete="username">
+    <input type="password" id="empPin" placeholder="4-Digit PIN" inputmode="numeric" autocomplete="current-password">
     <button class="btn btn-primary" id="btnLogin" onclick="doPinLogin()">Sign In with PIN</button>
     <button class="btn btn-bio" onclick="doFingerprintLogin()">Sign In with Fingerprint / Passkey</button>
     <div class="msg" id="loginMsg"></div>
@@ -74,6 +78,7 @@
     <input type="text" id="notes" placeholder="Optional note (e.g. Office, Client Visit, WFH)">
     <button class="btn btn-primary" id="btnIn" onclick="mark('CHECK_IN')">Check-In (Live Selfie &amp; GPS)</button>
     <button class="btn btn-danger" id="btnOut" onclick="mark('CHECK_OUT')">Check-Out (Live Selfie &amp; GPS)</button>
+    <button class="btn btn-queue hidden" id="btnQueue" onclick="flushQueue()">Sync Pending Queue (0)</button>
     <div class="msg" id="dashMsg"></div>
 
     <table>
@@ -86,17 +91,32 @@
 <script>
   const API_URL = 'https://script.google.com/macros/s/AKfycbzdYCK4gfSopj1he8nEYrSmNeSPhbmiFnRMBUNojbRJgnK8upi-vlqjg32af6908iNblg/exec';
 
-  let currentEmp = null, authMethod = 'PIN', userLat = null, userLng = null, stream = null, cameraReady = false;
+  // Optional Geo-Fence (set OFFICE_RADIUS_M = 0 to disable)
+  const OFFICE_LAT = 22.7196;
+  const OFFICE_LNG = 75.8577;
+  const OFFICE_RADIUS_M = 0; // e.g. 200 for 200m radius
+
+  const QUEUE_KEY = 'zeal_att_queue_v1';
+  let currentEmp = null, authMethod = 'PIN', userLat = null, userLng = null, distMeters = null, stream = null, cameraReady = false;
+
+  function distanceMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = d => d * Math.PI / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  }
 
   function apiGet(params) {
     return new Promise((resolve, reject) => {
       const cbName = 'cb_' + Math.random().toString(36).slice(2);
       const script = document.createElement('script');
-      const qs = new URLSearchParams({ ...params, callback: cbName }).toString();
+      const qs = new URLSearchParams({ ...params, callback: cbName, _t: Date.now() }).toString();
 
       const timer = setTimeout(() => {
         cleanup();
-        reject(new Error('Timeout: Check Apps Script deployment is set to "Anyone".'));
+        reject(new Error('Mobile timeout: Script blocked/slow. Check DNS/Ad-blocker or Apps Script "Anyone" access.'));
       }, 15000);
 
       function cleanup() {
@@ -112,7 +132,7 @@
 
       script.onerror = () => {
         cleanup();
-        reject(new Error('Script load failed. Check API_URL and access permissions.'));
+        reject(new Error('Mobile script load blocked. Try Chrome (not in-app browser) & disable Ad-blocker/VPN.'));
       };
 
       script.src = `${API_URL}?${qs}`;
@@ -127,6 +147,37 @@
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload)
     });
+  }
+
+  function getQueue() {
+    try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch (_) { return []; }
+  }
+
+  function saveQueue(q) {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+    renderQueueBtn();
+  }
+
+  function renderQueueBtn() {
+    const q = getQueue();
+    const btn = document.getElementById('btnQueue');
+    btn.innerText = `Sync Pending Queue (${q.length})`;
+    btn.classList.toggle('hidden', q.length === 0);
+  }
+
+  async function flushQueue() {
+    const q = getQueue();
+    if (!q.length) return;
+    document.getElementById('dashMsg').innerText = 'Syncing pending records...';
+    for (const item of q) {
+      await apiPostNoCors(item);
+      await new Promise(r => setTimeout(r, 900));
+    }
+    saveQueue([]);
+    document.getElementById('dashMsg').innerText = 'Pending queue synced.';
+    const st = await apiGet({ action: 'status', empId: currentEmp.id });
+    if (st.success && st.status) updateUI(st.status);
+    loadLogs();
   }
 
   function updateClock() {
@@ -240,6 +291,7 @@
     document.getElementById('empName').innerText = currentEmp.name;
     document.getElementById('empMeta').innerText = `${currentEmp.id} | Shift: ${currentEmp.shiftStart} | ${method}`;
     updateUI(res.status || {});
+    renderQueueBtn();
     loadLogs();
 
     try {
@@ -255,9 +307,18 @@
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         pos => {
-          userLat = pos.coords.latitude.toFixed(6);
-          userLng = pos.coords.longitude.toFixed(6);
-          document.getElementById('gpsStatus').innerText = `Location: Verified (${userLat}, ${userLng})`;
+          userLat = Number(pos.coords.latitude.toFixed(6));
+          userLng = Number(pos.coords.longitude.toFixed(6));
+          const gpsEl = document.getElementById('gpsStatus');
+          if (OFFICE_RADIUS_M > 0) {
+            distMeters = distanceMeters(userLat, userLng, OFFICE_LAT, OFFICE_LNG);
+            const inZone = distMeters <= OFFICE_RADIUS_M;
+            gpsEl.className = 'badge ' + (inZone ? 'zone-ok' : 'zone-warn');
+            gpsEl.innerText = `${inZone ? 'In Zone' : 'Out of Zone'} (${distMeters}m / ${OFFICE_RADIUS_M}m)`;
+          } else {
+            gpsEl.className = 'badge zone-ok';
+            gpsEl.innerText = `Location: Verified (${userLat}, ${userLng})`;
+          }
         },
         err => { document.getElementById('gpsStatus').innerText = 'Location: ' + err.message; },
         { enableHighAccuracy: true, timeout: 15000 }
@@ -271,7 +332,12 @@
     if (!cameraReady || !video.videoWidth) return '';
     canvas.width = 400;
     canvas.height = Math.round((video.videoHeight / video.videoWidth) * 400);
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const pixels = ctx.getImageData(0, 0, 40, 40).data;
+    let sum = 0;
+    for (let i = 0; i < pixels.length; i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2];
+    if (sum < 4000) return ''; // guard against blank/black frame
     return canvas.toDataURL('image/jpeg', 0.72);
   }
 
@@ -286,28 +352,39 @@
 
   async function mark(type) {
     const selfieBase64 = captureSelfie();
-    if (!selfieBase64) { document.getElementById('dashMsg').innerText = 'Camera not ready.'; return; }
+    if (!selfieBase64) { document.getElementById('dashMsg').innerText = 'Camera frame not ready / blank.'; return; }
     if (!userLat || !userLng) { document.getElementById('dashMsg').innerText = 'GPS not ready.'; return; }
-    const notes = document.getElementById('notes').value;
+
+    let notes = document.getElementById('notes').value.trim();
+    if (OFFICE_RADIUS_M > 0 && distMeters !== null) {
+      notes = `${notes ? notes + ' | ' : ''}${distMeters <= OFFICE_RADIUS_M ? 'IN_ZONE' : 'OUT_OF_ZONE'} (${distMeters}m)`;
+    }
+
+    const payload = {
+      action: 'mark',
+      empId: currentEmp.id,
+      type,
+      notes,
+      lat: userLat,
+      lng: userLng,
+      selfieBase64,
+      authMethod,
+      device: navigator.userAgent.slice(0, 80)
+    };
+
     document.getElementById('dashMsg').innerText = 'Saving...';
     try {
-      await apiPostNoCors({
-        action: 'mark',
-        empId: currentEmp.id,
-        type,
-        notes,
-        lat: userLat,
-        lng: userLng,
-        selfieBase64,
-        authMethod
-      });
+      await apiPostNoCors(payload);
       await new Promise(r => setTimeout(r, 1500));
       const st = await apiGet({ action: 'status', empId: currentEmp.id });
       if (st.success && st.status) updateUI(st.status);
       document.getElementById('dashMsg').innerText = `${type.replace('_', ' ')} submitted.`;
       loadLogs();
     } catch (err) {
-      document.getElementById('dashMsg').innerText = err.message;
+      const q = getQueue();
+      q.push(payload);
+      saveQueue(q);
+      document.getElementById('dashMsg').innerText = 'Saved offline in queue. Tap Sync when network recovers.';
     }
   }
 
